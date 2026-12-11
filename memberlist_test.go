@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2423,5 +2424,86 @@ func runStep(t *testing.T, name string, fn func(t *testing.T)) {
 	t.Helper()
 	if !t.Run(name, fn) {
 		t.FailNow()
+	}
+}
+
+type shutdownNotifyDelegate struct {
+	shutdownDone atomic.Bool
+	leaveAfterSD atomic.Int32
+	notifyCh     chan string
+}
+
+func (d *shutdownNotifyDelegate) NotifyJoin(n *Node)   {}
+func (d *shutdownNotifyDelegate) NotifyUpdate(n *Node) {}
+func (d *shutdownNotifyDelegate) NotifyLeave(n *Node) {
+	if d.shutdownDone.Load() {
+		d.leaveAfterSD.Add(1)
+		select {
+		case d.notifyCh <- n.Name:
+		default:
+		}
+	}
+}
+
+func TestMemberList_ShutdownCancelsSuspicionTimers(t *testing.T) {
+	delegate := &shutdownNotifyDelegate{notifyCh: make(chan string, 4)}
+
+	c1 := DefaultLocalConfig()
+	c1.Name = "node-1"
+	c1.BindAddr = "127.0.0.1"
+	c1.BindPort = 0
+	c1.ProbeInterval = 50 * time.Millisecond
+	c1.ProbeTimeout = 20 * time.Millisecond
+	c1.SuspicionMult = 2
+	c1.Events = delegate
+
+	c2 := DefaultLocalConfig()
+	c2.Name = "node-2"
+	c2.BindAddr = "127.0.0.1"
+	c2.BindPort = 0
+	c2.ProbeInterval = 50 * time.Millisecond
+	c2.ProbeTimeout = 20 * time.Millisecond
+	c2.SuspicionMult = 2
+
+	m1, err := Create(c1)
+	require.NoError(t, err)
+	defer m1.Shutdown()
+
+	m2, err := Create(c2)
+	require.NoError(t, err)
+
+	_, err = m1.Join([]string{m2.LocalNode().Address()})
+	require.NoError(t, err)
+
+	// Abruptly shut down m2 without Leave() so m1 suspects it and arms a suspicion timer.
+	require.NoError(t, m2.Shutdown())
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		m1.nodeLock.RLock()
+		_, hasTimer := m1.nodeTimers["node-2"]
+		m1.nodeLock.RUnlock()
+		if hasTimer {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	m1.nodeLock.RLock()
+	_, hasTimer := m1.nodeTimers["node-2"]
+	m1.nodeLock.RUnlock()
+	require.True(t, hasTimer, "expected m1 to arm a suspicion timer for node-2")
+
+	require.NoError(t, m1.Shutdown())
+	delegate.shutdownDone.Store(true)
+
+	m1.nodeLock.RLock()
+	remainingTimers := len(m1.nodeTimers)
+	m1.nodeLock.RUnlock()
+	require.Equal(t, 0, remainingTimers, "expected all suspicion timers to be cleared on Shutdown")
+
+	select {
+	case name := <-delegate.notifyCh:
+		t.Fatalf("EventDelegate.NotifyLeave(%q) fired after Memberlist.Shutdown() returned (count=%d)", name, delegate.leaveAfterSD.Load())
+	case <-time.After(1500 * time.Millisecond):
 	}
 }

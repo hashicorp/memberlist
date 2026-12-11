@@ -1157,6 +1157,9 @@ func (m *Memberlist) aliveNode(a *alive, notify chan struct{}, bootstrap bool) {
 func (m *Memberlist) suspectNode(s *suspect) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
+	if m.hasShutdown() {
+		return
+	}
 	state, ok := m.nodeMap[s.Node]
 
 	// If we've never heard about this node before, ignore it
@@ -1225,7 +1228,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 
 		m.nodeLock.Lock()
 		state, ok := m.nodeMap[s.Node]
-		timeout := ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)
+		timeout := !m.hasShutdown() && ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)
 		if timeout {
 			d = &dead{Incarnation: state.Incarnation, Node: state.Name, From: m.config.Name}
 		}
@@ -1250,6 +1253,9 @@ func (m *Memberlist) suspectNode(s *suspect) {
 func (m *Memberlist) deadNode(d *dead) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
+	if m.hasShutdown() {
+		return
+	}
 	state, ok := m.nodeMap[d.Node]
 
 	// If we've never heard about this node before, ignore it
