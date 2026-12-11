@@ -749,6 +749,15 @@ func (m *Memberlist) Shutdown() error {
 	m.shutdown.Store(1)
 	close(m.shutdownCh)
 	m.deschedule()
+
+	// Stop all active suspicion timers so no post-shutdown NotifyLeave callbacks fire.
+	m.nodeLock.Lock()
+	for name, timer := range m.nodeTimers {
+		timer.timer.Stop()
+		delete(m.nodeTimers, name)
+	}
+	m.nodeLock.Unlock()
+
 	return nil
 }
 
