@@ -596,8 +596,10 @@ func (m *Memberlist) SendBestEffort(to *Node, msg []byte) error {
 
 // SendReliable uses the reliable stream-oriented interface of the transport to
 // target a user message at the given node (this does not use the gossip
-// mechanism). Delivery is guaranteed if no error is returned, and there is no
-// limit on the size of the message.
+// mechanism). Delivery is guaranteed if no error is returned. Messages larger
+// than 20 MiB are rejected with an error. When encryption is enabled the limit
+// applies to the encrypted payload, which is larger than the message, so a
+// message that passes the check here may still be dropped by the receiver.
 func (m *Memberlist) SendReliable(to *Node, msg []byte) error {
 	return m.sendUserMsg(to.FullAddress(), msg)
 }

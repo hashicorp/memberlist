@@ -932,6 +932,12 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 		return errNodeNamesAreRequired
 	}
 
+	// The receiver drops user messages over maxUserMsgBytes, so reject them
+	// here instead of returning success for a message that will be lost.
+	if len(sendBuf) > maxUserMsgBytes {
+		return fmt.Errorf("user message length (%d) exceeds limit", len(sendBuf))
+	}
+
 	conn, err := m.transport.DialAddressTimeout(a, m.config.TCPTimeout)
 	if err != nil {
 		return err
