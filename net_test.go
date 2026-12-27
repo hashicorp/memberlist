@@ -5,14 +5,17 @@ package memberlist
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1108,6 +1111,72 @@ func TestReadUserMsg_Limit(t *testing.T) {
 	require.ErrorContains(t, err, "EOF")
 	require.Contains(t, logs.String(),
 		"user message length (30000000) exceeds limit")
+}
+
+// TestSendReliableHonorsTCPTimeout verifies that SendReliable gives up after
+// TCPTimeout when the peer accepts the stream connection but never reads, so a
+// message larger than the socket buffers cannot block the caller indefinitely.
+func TestSendReliableHonorsTCPTimeout(t *testing.T) {
+	m := GetMemberlist(t, func(c *Config) {
+		c.TCPTimeout = time.Second
+		c.EnableCompression = false
+		c.Logger = log.New(io.Discard, "", 0)
+	})
+	defer func() {
+		require.NoError(t, m.Shutdown())
+	}()
+
+	// A peer that accepts connections and never reads from them.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	var (
+		mu       sync.Mutex
+		accepted []net.Conn
+	)
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range accepted {
+			_ = conn.Close()
+		}
+	}()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			accepted = append(accepted, conn)
+			mu.Unlock()
+		}
+	}()
+
+	// Random data larger than the socket buffers, so the write blocks once the
+	// buffers are full and the peer never reads.
+	msg := make([]byte, 16<<20)
+	_, err = cryptorand.Read(msg)
+	require.NoError(t, err)
+
+	addr := ln.Addr().(*net.TCPAddr)
+	peer := &Node{Name: "peer", Addr: addr.IP, Port: uint16(addr.Port)}
+
+	returned := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		returned <- m.SendReliable(peer, msg)
+	}()
+
+	limit := 4 * m.config.TCPTimeout
+	select {
+	case err := <-returned:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		require.Less(t, time.Since(start), limit)
+	case <-time.After(limit):
+		t.Fatalf("SendReliable blocked for %s with TCPTimeout %s", limit, m.config.TCPTimeout)
+	}
 }
 
 func TestHandleConn_NilConnAfterRemoveLabelHeaderFromStream(t *testing.T) {
