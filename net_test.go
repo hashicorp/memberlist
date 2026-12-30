@@ -787,6 +787,42 @@ func TestEncryptDecryptState(t *testing.T) {
 	}
 }
 
+func TestReadStreamEmptyDecryptedPayload(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	keyring, err := NewKeyring(nil, key)
+	require.NoError(t, err)
+	conf := DefaultLocalConfig()
+	conf.Name = "test-empty-stream"
+	conf.Keyring = keyring
+	m := &Memberlist{config: conf}
+
+	for _, vsn := range []encryptionVersion{0, 1} {
+		t.Run(fmt.Sprintf("encryption version %d", vsn), func(t *testing.T) {
+			var hdr [5]byte
+			hdr[0] = byte(encryptMsg)
+			encLen := encryptedLength(vsn, 0)
+			binary.BigEndian.PutUint32(hdr[1:], uint32(encLen))
+			authData := appendBytes(hdr[:], []byte(conf.Label))
+
+			var encBuf bytes.Buffer
+			require.NoError(t, encryptPayload(vsn, key, nil, authData, &encBuf))
+
+			c1, c2 := net.Pipe()
+			defer c1.Close()
+			defer c2.Close()
+			go func() {
+				defer c1.Close()
+				_, _ = c1.Write(hdr[:])
+				_, _ = c1.Write(encBuf.Bytes())
+			}()
+
+			_, _, _, err := m.readStream(c2, conf.Label)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "decrypted message is empty")
+		})
+	}
+}
+
 func TestRawSendUdp_CRC(t *testing.T) {
 	m := GetMemberlist(t, func(c *Config) {
 		c.EnableCompression = false
